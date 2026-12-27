@@ -3,6 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <title>Beyond the Horizon</title>
 <style>
 html, body { margin: 0; height: 100%; background: #07090d; overflow: hidden; touch-action: none; }
@@ -10,6 +13,9 @@ html, body { margin: 0; height: 100%; background: #07090d; overflow: hidden; tou
 #capa { position: fixed; inset: 0; display: flex; flex-direction: column; justify-content: flex-end; padding: 0 0 9vh 7vw; box-sizing: border-box; color: #f4f1ea;
   font-family: "Segoe UI", system-ui, sans-serif; background: linear-gradient(#0b1524 0%, #29405c 38%, #b8785a 60%, #f0b27a 67%, #1a1b1f 67.2%, #08090b 100%); transition: opacity .7s; }
 #capa.pronta { cursor: pointer; }
+#gire { display: none; position: fixed; inset: 0; z-index: 9; background: #0b1524f2; color: #f4f1ea; font: 300 22px "Segoe UI", system-ui, sans-serif; align-items: center; justify-content: center; text-align: center; padding: 10vw; }
+html, body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; overscroll-behavior: none; }
+@media (orientation: portrait) { .celular #gire { display: flex; } }
 #capa.some { opacity: 0; pointer-events: none; }
 h1 { font-weight: 300; font-size: clamp(30px, 5vw, 68px); letter-spacing: .02em; margin: 0 0 18px; }
 #trilho { width: min(420px, 70vw); height: 3px; background: #ffffff2e; border-radius: 2px; }
@@ -17,6 +23,13 @@ h1 { font-weight: 300; font-size: clamp(30px, 5vw, 68px); letter-spacing: .02em;
 #texto { margin: 14px 0 0; min-height: 48px; max-width: 620px; font-size: 17px; line-height: 1.4; color: #f4f1eacc; }
 </style>
 <script>
+// Celular ou tablet: controles na tela, pacote leve e tela desenhada em no máximo 720 linhas (a densidade real desses
+// aparelhos passa de 1200, e a placa de vídeo não daria conta). ?--celular simula no computador.
+window.CELULAR = location.search.includes('--celular') || (matchMedia('(pointer: coarse)').matches && navigator.maxTouchPoints > 0);
+if (CELULAR) {
+  const real = window.devicePixelRatio || 1;
+  Object.defineProperty(window, 'devicePixelRatio', { get: () => Math.min(real, 720 / Math.max(1, Math.min(innerWidth, innerHeight))) });
+}
 // A engine confere o estado da placa de vídeo dezenas de vezes por quadro, e cada consulta faz a página esperar.
 // Aqui o estado é lembrado, e a consulta é respondida na hora.
 (() => {
@@ -44,9 +57,11 @@ h1 { font-weight: 300; font-size: clamp(30px, 5vw, 68px); letter-spacing: .02em;
   const BASE = /frag_color\.rgb \*= exposure;\s*#ifdef APPLY_TONEMAPPING\s*frag_color\.rgb = apply_tonemapping\(frag_color\.rgb\);\s*#endif\s*frag_color\.rgb = linear_to_srgb\(frag_color\.rgb\);/;
   const SOMA = /additive_light_color \*= exposure;\s*#ifdef APPLY_TONEMAPPING\s*additive_light_color = apply_tonemapping\(additive_light_color\);\s*#endif\s*additive_light_color = linear_to_srgb\(additive_light_color\);\s*frag_color\.rgb \+= additive_light_color;/;
   const CEU = /\/\*\s*if \(scene_data_block\.data\.fog_aerial_perspective > 0\.0\) \{[\s\S]*?\*\//;
+  // 4096 valores são 64 KB; alguns celulares aceitam blocos menores
+  let maior = 0; const tabela = (gl) => maior ||= Math.min(4096, Math.floor(getParameter.call(gl, 0x8A30) / 16));
   P.shaderSource = function (sh, src) {
     // cor e luzes por carro: a engine reserva 256 valores no navegador (uns 15 carros) e os outros saem pretos
-    src = src.replace('MAX_GLOBAL_SHADER_UNIFORMS 256', 'MAX_GLOBAL_SHADER_UNIFORMS 4096');
+    src = src.replace('MAX_GLOBAL_SHADER_UNIFORMS 256', 'MAX_GLOBAL_SHADER_UNIFORMS ' + tabela(this));
     if (BASE.test(src) && SOMA.test(src)) {
       src = src.replace(BASE, (m) => '\n#ifndef USE_ADDITIVE_LIGHTING\n' + m + '\n#endif\n')
         .replace(SOMA, (m) => '\n#ifdef BASE_PASS\nfrag_color.rgb = (frag_color.rgb + additive_light_color) * exposure;\n#ifdef APPLY_TONEMAPPING\nfrag_color.rgb = apply_tonemapping(frag_color.rgb);\n#endif\nfrag_color.rgb = linear_to_srgb(frag_color.rgb);\n#else\n' + m + '\n#endif\n');
@@ -98,7 +113,7 @@ h1 { font-weight: 300; font-size: clamp(30px, 5vw, 68px); letter-spacing: .02em;
       const d = await r.json(); if (!d.programas.length) return; const gl = canvas.getContext('webgl2', d.attrs); if (!gl) return;
       for (const e of gl.getSupportedExtensions()) gl.getExtension(e);
       const ext = gl.getExtension('KHR_parallel_shader_compile'); if (!ext) return;
-      const fontes = [], fonte = (i) => fontes[i] ||= d.shaders[i][1].map((n) => d.linhas[n]).join('\n');
+      const fontes = [], fonte = (i) => fontes[i] ||= d.shaders[i][1].map((n) => d.linhas[n]).join('\n').replace('MAX_GLOBAL_SHADER_UNIFORMS 4096', 'MAX_GLOBAL_SHADER_UNIFORMS ' + tabela(gl));
       d.shaders.forEach((_, i) => conhecidos.add(fonte(i)));
       const feitos = [], shader = (i) => { const [tipo] = d.shaders[i], x = gl.createShader(tipo); shaderSource.call(gl, x, fonte(i)); compileShader.call(gl, x); feitos.push(x); return x; };
       const liga = ([v, f, tf, modo]) => { const x = gl.createProgram(); attachShader.call(gl, x, shader(v)); attachShader.call(gl, x, shader(f)); if (tf) transformFeedbackVaryings.call(gl, x, tf, modo); linkProgram.call(gl, x); const k = fonte(v) + '\0' + fonte(f); if (!prontos.has(k)) prontos.set(k, []); prontos.get(k).push(x); return x; };
@@ -137,6 +152,7 @@ window.BTH = (() => {
   a.addEventListener('error', () => { if (a.src && want) setTimeout(() => { fim = true; }, 4000); });
   for (const e of ['pointerdown', 'keydown']) addEventListener(e, () => { if (want && a.paused && !a.ended) go(); }, true);
   return {
+    celular: window.CELULAR,
     play(f) { fim = false; want = true; a.src = f; go(); },
     pause(p) { want = !p; if (p) a.pause(); else go(); },
     playing: () => want && !a.ended,
@@ -155,46 +171,54 @@ window.BTH = (() => {
 </head>
 <body>
 <canvas id="canvas"></canvas>
+<div id="gire">Vire o celular de lado para dirigir</div>
 <div id="capa"><h1>Beyond the Horizon</h1><div id="trilho"><div id="barra"></div></div><p id="texto">Baixando a estrada…</p></div>
 <script>
 // o arquivo do jogo está em partes (limite de 100 MB do GitHub): baixa todas juntas e entrega na ordem, como um só
 (() => {
-  const partes = ['index.f77374f4.1.pck', 'index.f77374f4.2.pck', 'index.f77374f4.3.pck', 'index.f77374f4.4.pck'], busca = window.fetch;
+  const mapa = {"index.pck": [147459300, ["index.5381aa47.1.pck", "index.5381aa47.2.pck", "index.5381aa47.3.pck", "index.5381aa47.4.pck"]], "index.celular.pck": [49237812, ["index.celular.01f15c14.1.pck", "index.celular.01f15c14.2.pck"]]}, busca = window.fetch;
   window.fetch = async function (u, o) {
-    if (!/(^|\/)index\.pck$/.test(typeof u === 'string' ? u : u.url)) return busca.call(this, u, o);
+    const alvo = mapa[(typeof u === 'string' ? u : u.url).split('/').pop()]; if (!alvo) return busca.call(this, u, o);
+    const [total, partes] = alvo;
     const rs = await Promise.all(partes.map((p) => busca.call(window, p, o)));
     const ruim = rs.find((r) => !r.ok); if (ruim) return ruim;
     const ls = rs.map((r) => r.body.getReader()); let i = 0;
     return new Response(new ReadableStream({
       async pull(c) { for (; i < ls.length; i++) { const { done, value } = await ls[i].read(); if (!done) return c.enqueue(value); } c.close(); },
       cancel(m) { ls.forEach((l) => l.cancel(m)); },
-    }), { headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': '147442884' } });
+    }), { headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(total) } });
   };
 })();
 </script>
 <script src="index.js"></script>
 <script>
 (() => {
-  const cfg = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":147442884,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4}, capa = document.getElementById('capa'), barra = document.getElementById('barra'), texto = document.getElementById('texto');
+  const cfg = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.celular.pck":49237812,"index.pck":147459300,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4}, capa = document.getElementById('capa'), barra = document.getElementById('barra'), texto = document.getElementById('texto');
   const teste = location.search.includes('--dev');
   const erro = (m) => { texto.textContent = m; barra.parentNode.style.display = 'none'; };
   const gl = document.createElement('canvas').getContext('webgl2');
   if (!gl) return erro('Este navegador está sem WebGL 2. Use Chrome, Edge ou Firefox atualizado no computador, com a aceleração de hardware ligada.');
-  if (!gl.getExtension('WEBGL_compressed_texture_s3tc') || !gl.getExtension('EXT_texture_compression_bptc')) return erro('Este jogo foi feito para computador: a placa de vídeo deste aparelho não lê as texturas dele.');
+  const pc = gl.getExtension('WEBGL_compressed_texture_s3tc') && gl.getExtension('EXT_texture_compression_bptc');
+  const movel = !!gl.getExtension('WEBGL_compressed_texture_etc') || location.search.includes('--etc');
+  if (CELULAR) document.documentElement.classList.add('celular');
+  if (!pc && !movel) return erro('A placa de vídeo deste aparelho não lê as texturas do jogo. Tente em um computador ou em um celular mais novo.');
   const x = gl.getExtension('WEBGL_lose_context'); if (x) x.loseContext();
-  const engine = new Engine(cfg), exe = cfg.executable, pack = cfg.mainPack || exe + '.pck';
+  const engine = new Engine(cfg), exe = cfg.executable, leve = movel && (CELULAR || !pc), pack = leve ? exe + '.celular.pck' : cfg.mainPack || exe + '.pck';
+  // onde o navegador deixa (Android), o celular entra em tela cheia, deitado; no iPhone isso não existe
+  const telaCheia = () => { const d = document.documentElement; if (d.requestFullscreen) d.requestFullscreen({ navigationUI: 'hide' }).then(() => screen.orientation.lock('landscape')).catch(() => {}); };
   let baixou = 0, pronto = 0, mbs = '';
   const mostra = (m) => { if (m) mbs = m; barra.style.width = 100 * (baixou * 0.7 + pronto * 0.3) + '%';
     texto.textContent = baixou < 1 ? 'Baixando a estrada…  ' + mbs : 'Preparando sua placa de vídeo…  ' + Math.round(pronto * 100) + '%  (só na primeira visita)'; };
   const mb = (n) => Math.round(n / 1048576);
   engine.config.update({ args: ['--main-pack', pack].concat(cfg.args || []), onProgress(c, t) { if (t > 0) { baixou = c / t; mostra(mb(c) + ' de ' + mb(t) + ' MB'); } } });
   const aquece = location.search.includes('--frio') ? null
-    : BTHgl.aquece(document.getElementById('canvas'), exe + '.shaders.json', (f) => { pronto = f; if (baixou >= 1) mostra(); }).catch(() => {});
+    : BTHgl.aquece(document.getElementById('canvas'), exe + (CELULAR ? '.celular.shaders.json' : '.shaders.json'), (f) => { pronto = f; if (baixou >= 1) mostra(); }).catch(() => {});
   Promise.all([engine.init(exe), engine.preloadFile(pack, pack), aquece]).then(() => {
     const abre = () => { capa.removeEventListener('click', abre); removeEventListener('keydown', abre); capa.classList.remove('pronta'); texto.textContent = 'Preparando a paisagem. Na primeira vez pode levar alguns segundos.';
+      if (CELULAR && !teste) telaCheia();
       setTimeout(() => engine.start({}).then(() => { capa.classList.add('some'); document.getElementById('canvas').focus(); }).catch((e) => erro('Não foi possível iniciar: ' + (e.message || e))), 60); };
     if (teste) return abre();
-    barra.style.width = '100%'; capa.classList.add('pronta'); texto.textContent = 'Clique para começar. Fica melhor em tela cheia, com fone de ouvido.';
+    barra.style.width = '100%'; capa.classList.add('pronta'); texto.textContent = CELULAR ? 'Toque para começar. Fica melhor com fone de ouvido.' : 'Clique para começar. Fica melhor em tela cheia, com fone de ouvido.';
     capa.addEventListener('click', abre); addEventListener('keydown', abre);
   }).catch((e) => erro('Não foi possível carregar o jogo: ' + (e.message || e)));
 })();
