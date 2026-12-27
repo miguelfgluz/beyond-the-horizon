@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0">
+<title>Beyond the Horizon</title>
+<style>
+html, body { margin: 0; height: 100%; background: #07090d; overflow: hidden; touch-action: none; }
+#canvas { display: block; border: 0; outline: none; }
+#capa { position: fixed; inset: 0; display: flex; flex-direction: column; justify-content: flex-end; padding: 0 0 9vh 7vw; box-sizing: border-box; color: #f4f1ea;
+  font-family: "Segoe UI", system-ui, sans-serif; background: linear-gradient(#0b1524 0%, #29405c 38%, #b8785a 60%, #f0b27a 67%, #1a1b1f 67.2%, #08090b 100%); transition: opacity .7s; }
+#capa.pronta { cursor: pointer; }
+#capa.some { opacity: 0; pointer-events: none; }
+h1 { font-weight: 300; font-size: clamp(30px, 5vw, 68px); letter-spacing: .02em; margin: 0 0 18px; }
+#trilho { width: min(420px, 70vw); height: 3px; background: #ffffff2e; border-radius: 2px; }
+#barra { width: 0; height: 100%; background: #f0b27a; border-radius: 2px; }
+#texto { margin: 14px 0 0; min-height: 48px; max-width: 620px; font-size: 17px; line-height: 1.4; color: #f4f1eacc; }
+</style>
+<script>
+// A engine confere o estado da placa de vídeo dezenas de vezes por quadro, e cada consulta faz a página esperar.
+// Aqui o estado é lembrado, e a consulta é respondida na hora.
+(() => {
+  const P = window.WebGL2RenderingContext && WebGL2RenderingContext.prototype; if (!P) return;
+  const { getProgramParameter, getParameter, bindFramebuffer, deleteFramebuffer, enable, disable } = P, FB = 36160, DRAW = 36009, READ = 36008, SCISSOR = 3089;
+  P.bindFramebuffer = function (t, f) { if (t !== READ) this.__d = f; if (t !== DRAW) this.__r = f; bindFramebuffer.call(this, t, f); };
+  P.deleteFramebuffer = function (f) { if (f) { if (this.__d === f) this.__d = null; if (this.__r === f) this.__r = null; } deleteFramebuffer.call(this, f); };
+  P.enable = function (c) { if (c === SCISSOR) this.__s = true; enable.call(this, c); };
+  P.disable = function (c) { if (c === SCISSOR) this.__s = false; disable.call(this, c); };
+  P.getParameter = function (p) { return p === 36006 ? this.__d || null : p === 36010 ? this.__r || null : p === SCISSOR ? !!this.__s : getParameter.call(this, p); };
+  P.checkFramebufferStatus = () => 36053;
+  P.getError = () => 0;
+  // Profundidade sem estêncil (o jogo não usa): com ele, o navegador copia a tela passando pela CPU e perde metade dos quadros.
+  const { texImage2D, renderbufferStorage, renderbufferStorageMultisample: rbMulti, framebufferTexture2D, framebufferRenderbuffer, blitFramebuffer } = P;
+  const D24S8 = 0x88F0, D24 = 0x81A6, semS = (a) => (a === 0x821A ? 0x8D00 : a);
+  P.texImage2D = function (...a) { if (a[2] === D24S8) { a[2] = D24; a[6] = 0x1902; a[7] = 0x1405; } return texImage2D.apply(this, a); };
+  P.renderbufferStorage = function (t, f, w, h) { renderbufferStorage.call(this, t, f === D24S8 ? D24 : f, w, h); };
+  P.renderbufferStorageMultisample = function (t, n, f, w, h) { rbMulti.call(this, t, n, f === D24S8 ? D24 : f, w, h); };
+  P.framebufferTexture2D = function (t, a, x, b, l) { framebufferTexture2D.call(this, t, semS(a), x, b, l); };
+  P.framebufferRenderbuffer = function (t, a, r, b) { framebufferRenderbuffer.call(this, t, semS(a), r, b); };
+  P.blitFramebuffer = function (a, b, c, d, e, f, g, h, m, i) { blitFramebuffer.call(this, a, b, c, d, e, f, g, h, m & ~0x400, i); };
+  // Neste modo a engine soma o sol depois de converter a cor para sRGB, e tudo que ele ilumina fica claro demais.
+  // Aqui a soma volta a ser feita em luz linear, como na versão para computador. A neblina também recupera a cor do céu.
+  const { shaderSource } = P; window.BTHfix = [0, 0];
+  const BASE = /frag_color\.rgb \*= exposure;\s*#ifdef APPLY_TONEMAPPING\s*frag_color\.rgb = apply_tonemapping\(frag_color\.rgb\);\s*#endif\s*frag_color\.rgb = linear_to_srgb\(frag_color\.rgb\);/;
+  const SOMA = /additive_light_color \*= exposure;\s*#ifdef APPLY_TONEMAPPING\s*additive_light_color = apply_tonemapping\(additive_light_color\);\s*#endif\s*additive_light_color = linear_to_srgb\(additive_light_color\);\s*frag_color\.rgb \+= additive_light_color;/;
+  const CEU = /\/\*\s*if \(scene_data_block\.data\.fog_aerial_perspective > 0\.0\) \{[\s\S]*?\*\//;
+  P.shaderSource = function (sh, src) {
+    // cor e luzes por carro: a engine reserva 256 valores no navegador (uns 15 carros) e os outros saem pretos
+    src = src.replace('MAX_GLOBAL_SHADER_UNIFORMS 256', 'MAX_GLOBAL_SHADER_UNIFORMS 4096');
+    if (BASE.test(src) && SOMA.test(src)) {
+      src = src.replace(BASE, (m) => '\n#ifndef USE_ADDITIVE_LIGHTING\n' + m + '\n#endif\n')
+        .replace(SOMA, (m) => '\n#ifdef BASE_PASS\nfrag_color.rgb = (frag_color.rgb + additive_light_color) * exposure;\n#ifdef APPLY_TONEMAPPING\nfrag_color.rgb = apply_tonemapping(frag_color.rgb);\n#endif\nfrag_color.rgb = linear_to_srgb(frag_color.rgb);\n#else\n' + m + '\n#endif\n');
+      BTHfix[0]++;
+    }
+    if (CEU.test(src)) {
+      src = src.replace(CEU, `
+      { vec3 cube_view = mat3(scene_data_block.data.radiance_inverse_xform) * vertex;
+        float mip = mix(0.2, 1.0, 1.0 - clamp((abs(vertex.z) - scene_data_block.data.z_near) / (scene_data_block.data.z_far - scene_data_block.data.z_near), 0.0, 1.0));
+        fog_color = mix(fog_color, srgb_to_linear(textureLod(radiance_map, cube_view, mip * RADIANCE_MAX_LOD).rgb), scene_data_block.data.fog_aerial_perspective); }`);
+      BTHfix[1]++;
+    }
+    sh.__src = src;
+    shaderSource.call(this, sh, src);
+  };
+  // em notebook com duas placas de vídeo, pede a mais forte
+  const get = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (k, o) {
+    if (k === 'webgl2' && this.id === 'canvas') { if (this.__gl) return this.__gl; BTHgl.attrs = o; return this.__gl = get.call(this, k, { ...o, powerPreference: 'high-performance' }); }
+    return get.call(this, k, o);
+  };
+  // Programas gráficos: compilados todos de uma vez, em paralelo, enquanto o jogo baixa. Quando a engine pede cada um
+  // (um por um, parando a página), recebe o que já está pronto. A lista vem de tools/web.sh.
+  const { attachShader, linkProgram, transformFeedbackVaryings, compileShader, getShaderParameter } = P;
+  const prontos = new Map(), pedidos = new Set(), conhecidos = new Set();
+  P.compileShader = function (x) { if (conhecidos.has(x.__src)) x.__adiado = true; else compileShader.call(this, x); };
+  P.getShaderParameter = function (x, q) { return x.__adiado && q === 35713 ? true : getShaderParameter.call(this, x, q); };
+  P.attachShader = function (p, x) { (p.__s ||= []).push(x); attachShader.call(this, p, x); };
+  P.linkProgram = function (p) {
+    const [a, b] = p.__s, [v, f] = a.__tipo === 35633 ? [a, b] : [b, a], k = v.__src + '\0' + f.__src, l = prontos.get(k); pedidos.add(k);
+    if (l && l.length) { p.__p = l.pop(); p.__k = k; BTHgl.uso[0]++; return; }
+    for (const x of p.__s) if (x.__adiado) { compileShader.call(this, x); x.__adiado = false; }
+    BTHgl.uso[1]++; const t = performance.now(); linkProgram.call(this, p);
+    if (location.search.includes('--tempos')) { getProgramParameter.call(this, p, 35714); console.log('FORA DA LISTA ' + Math.round(performance.now() - t) + ' ms ' + (conhecidos.has(f.__src) ? 'conhecido' : 'novo') + ' ' + l + ' ' + (f.__src.match(/#define [A-Z_]+/g) || []).slice(0, 14).map((x) => x.slice(8)).join(' ')); }
+  };
+  // a engine descarta programas ao trocar do menu para a viagem: voltam para a prateleira e servem de novo
+  const { deleteProgram } = P;
+  P.deleteProgram = function (p) { if (p && p.__p) { if (p.__k) prontos.get(p.__k).push(p.__p); p.__k = null; } else deleteProgram.call(this, p); };
+  const criaShader = P.createShader; P.createShader = function (t) { const x = criaShader.call(this, t); x.__tipo = t; return x; };
+  for (const n of ['useProgram', 'getProgramParameter', 'getProgramInfoLog', 'getUniformLocation', 'getActiveUniform', 'getActiveUniforms', 'getUniformIndices', 'getUniform', 'getAttribLocation', 'getActiveAttrib',
+    'getFragDataLocation', 'getUniformBlockIndex', 'uniformBlockBinding', 'getActiveUniformBlockParameter', 'getActiveUniformBlockName', 'getTransformFeedbackVarying', 'validateProgram']) {
+    const o = P[n]; P[n] = function (p, ...r) { return o.call(this, p && p.__p || p, ...r); };
+  }
+  const grava = location.search.includes('--grava') ? new Map() : null;
+  let abriu; window.BTHgl = {
+    attrs: null, uso: [0, 0], aberto: new Promise((ok) => { abriu = ok; }), abre: () => abriu(),
+    async aquece(canvas, arquivo, avisa) {
+      const r = await fetch(arquivo); if (!r.ok) return;
+      const d = await r.json(); if (!d.programas.length) return; const gl = canvas.getContext('webgl2', d.attrs); if (!gl) return;
+      for (const e of gl.getSupportedExtensions()) gl.getExtension(e);
+      const ext = gl.getExtension('KHR_parallel_shader_compile'); if (!ext) return;
+      const fontes = [], fonte = (i) => fontes[i] ||= d.shaders[i][1].map((n) => d.linhas[n]).join('\n');
+      d.shaders.forEach((_, i) => conhecidos.add(fonte(i)));
+      const feitos = [], shader = (i) => { const [tipo] = d.shaders[i], x = gl.createShader(tipo); shaderSource.call(gl, x, fonte(i)); compileShader.call(gl, x); feitos.push(x); return x; };
+      const liga = ([v, f, tf, modo]) => { const x = gl.createProgram(); attachShader.call(gl, x, shader(v)); attachShader.call(gl, x, shader(f)); if (tf) transformFeedbackVaryings.call(gl, x, tf, modo); linkProgram.call(gl, x); const k = fonte(v) + '\0' + fonte(f); if (!prontos.has(k)) prontos.set(k, []); prontos.get(k).push(x); return x; };
+      const t0 = performance.now(), espera = async (lista, f) => {
+        let falta = lista;
+        while (falta.length && true) {
+          await new Promise((ok) => setTimeout(ok, 100));
+          falta = falta.filter((x) => !getProgramParameter.call(gl, x, ext.COMPLETION_STATUS_KHR));
+          f(1 - falta.length / lista.length);
+        }
+        return Math.round((performance.now() - t0) / 1000);
+      };
+      const pr = d.programas.slice(0, d.base).map(liga);
+      BTHgl.tempo = [d.base, await espera(pr, avisa)];
+      // o resto (noite, chuva, outras qualidades) vai aos poucos, depois que o jogo abriu
+      (async () => {
+        await BTHgl.aberto;
+        for (let i = d.base; i < d.programas.length; i += 2) { const l = d.programas.slice(i, i + 2).filter(([v, f]) => !pedidos.has(fonte(v) + '\0' + fonte(f))).map(liga); await espera(l, () => {}); pr.push(...l); BTHgl.tempo[2] = i + l.length; }
+        BTHgl.tempo[3] = Math.round((performance.now() - t0) / 1000);
+        for (const x of feitos) gl.deleteShader(x);
+      })();
+    },
+    lista() { return JSON.stringify({ attrs: BTHgl.attrs, progs: [...grava.values()] }); },
+  };
+  if (grava) {
+    const liga = P.linkProgram;
+    P.transformFeedbackVaryings = function (p, v, m) { p.__tf = [v, m]; transformFeedbackVaryings.call(this, p, v, m); };
+    P.linkProgram = function (p) { const [a, b] = p.__s, [v, f] = a.__tipo === 35633 ? [a.__src, b.__src] : [b.__src, a.__src], tf = p.__tf || [null, 0]; grava.set(v + '\0' + f, [v, f, ...tf]); liga.call(this, p); };
+  }
+})();
+// Rádio: tocada pela página, direto dos arquivos da pasta radio.
+window.BTH = (() => {
+  const a = new Audio(); a.preload = 'auto'; let want = false, fim = false;
+  const go = () => { if (want) a.play().catch(() => {}); };
+  a.addEventListener('ended', () => { fim = true; });
+  a.addEventListener('error', () => { if (a.src && want) setTimeout(() => { fim = true; }, 4000); });
+  for (const e of ['pointerdown', 'keydown']) addEventListener(e, () => { if (want && a.paused && !a.ended) go(); }, true);
+  return {
+    play(f) { fim = false; want = true; a.src = f; go(); },
+    pause(p) { want = !p; if (p) a.pause(); else go(); },
+    playing: () => want && !a.ended,
+    progress: () => (a.duration > 0 ? a.currentTime / a.duration : 0),
+    ended() { const f = fim; fim = false; return f; },
+    volume(v) { a.volume = Math.min(1, Math.max(0, v)); },
+    vibra(i, fraco, forte, ms) { const g = navigator.getGamepads()[i], v = g && g.vibrationActuator; if (v && v.playEffect) v.playEffect('dual-rumble', { duration: ms || 200, weakMagnitude: Math.min(1, fraco), strongMagnitude: Math.min(1, forte) }).catch(() => {}); },
+    // clique no touchpad do DualSense/DualShock, que a engine não repassa no navegador
+    touchpad() { for (const g of navigator.getGamepads()) if (g && g.mapping === 'standard' && g.buttons[17] && g.buttons[17].pressed) return true; return false; },
+  };
+})();
+</script>
+<link id="-gd-engine-icon" rel="icon" type="image/png" href="index.icon.png" />
+<link rel="apple-touch-icon" href="index.apple-touch-icon.png"/>
+
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<div id="capa"><h1>Beyond the Horizon</h1><div id="trilho"><div id="barra"></div></div><p id="texto">Baixando a estrada…</p></div>
+<script>
+// o arquivo do jogo está em partes (limite de 100 MB do GitHub): baixa todas juntas e entrega na ordem, como um só
+(() => {
+  const partes = ['index.f77374f4.1.pck', 'index.f77374f4.2.pck', 'index.f77374f4.3.pck', 'index.f77374f4.4.pck'], busca = window.fetch;
+  window.fetch = async function (u, o) {
+    if (!/(^|\/)index\.pck$/.test(typeof u === 'string' ? u : u.url)) return busca.call(this, u, o);
+    const rs = await Promise.all(partes.map((p) => busca.call(window, p, o)));
+    const ruim = rs.find((r) => !r.ok); if (ruim) return ruim;
+    const ls = rs.map((r) => r.body.getReader()); let i = 0;
+    return new Response(new ReadableStream({
+      async pull(c) { for (; i < ls.length; i++) { const { done, value } = await ls[i].read(); if (!done) return c.enqueue(value); } c.close(); },
+      cancel(m) { ls.forEach((l) => l.cancel(m)); },
+    }), { headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': '147442884' } });
+  };
+})();
+</script>
+<script src="index.js"></script>
+<script>
+(() => {
+  const cfg = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":147442884,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4}, capa = document.getElementById('capa'), barra = document.getElementById('barra'), texto = document.getElementById('texto');
+  const teste = location.search.includes('--dev');
+  const erro = (m) => { texto.textContent = m; barra.parentNode.style.display = 'none'; };
+  const gl = document.createElement('canvas').getContext('webgl2');
+  if (!gl) return erro('Este navegador está sem WebGL 2. Use Chrome, Edge ou Firefox atualizado no computador, com a aceleração de hardware ligada.');
+  if (!gl.getExtension('WEBGL_compressed_texture_s3tc') || !gl.getExtension('EXT_texture_compression_bptc')) return erro('Este jogo foi feito para computador: a placa de vídeo deste aparelho não lê as texturas dele.');
+  const x = gl.getExtension('WEBGL_lose_context'); if (x) x.loseContext();
+  const engine = new Engine(cfg), exe = cfg.executable, pack = cfg.mainPack || exe + '.pck';
+  let baixou = 0, pronto = 0, mbs = '';
+  const mostra = (m) => { if (m) mbs = m; barra.style.width = 100 * (baixou * 0.7 + pronto * 0.3) + '%';
+    texto.textContent = baixou < 1 ? 'Baixando a estrada…  ' + mbs : 'Preparando sua placa de vídeo…  ' + Math.round(pronto * 100) + '%  (só na primeira visita)'; };
+  const mb = (n) => Math.round(n / 1048576);
+  engine.config.update({ args: ['--main-pack', pack].concat(cfg.args || []), onProgress(c, t) { if (t > 0) { baixou = c / t; mostra(mb(c) + ' de ' + mb(t) + ' MB'); } } });
+  const aquece = location.search.includes('--frio') ? null
+    : BTHgl.aquece(document.getElementById('canvas'), exe + '.shaders.json', (f) => { pronto = f; if (baixou >= 1) mostra(); }).catch(() => {});
+  Promise.all([engine.init(exe), engine.preloadFile(pack, pack), aquece]).then(() => {
+    const abre = () => { capa.removeEventListener('click', abre); removeEventListener('keydown', abre); capa.classList.remove('pronta'); texto.textContent = 'Preparando a paisagem. Na primeira vez pode levar alguns segundos.';
+      setTimeout(() => engine.start({}).then(() => { capa.classList.add('some'); document.getElementById('canvas').focus(); }).catch((e) => erro('Não foi possível iniciar: ' + (e.message || e))), 60); };
+    if (teste) return abre();
+    barra.style.width = '100%'; capa.classList.add('pronta'); texto.textContent = 'Clique para começar. Fica melhor em tela cheia, com fone de ouvido.';
+    capa.addEventListener('click', abre); addEventListener('keydown', abre);
+  }).catch((e) => erro('Não foi possível carregar o jogo: ' + (e.message || e)));
+})();
+</script>
+</body>
+</html>
+
